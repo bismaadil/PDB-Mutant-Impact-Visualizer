@@ -1,25 +1,27 @@
 # PDB Mutant Impact Visualizer
 
-I worked on this project to build, audit, and improve a reproducible workflow for examining the structural and sequence-level context of single amino-acid substitutions in proteins.
+A reproducible, DAG-orchestrated workflow for examining the structural and sequence-level context of single amino-acid substitutions in proteins.
 
-The tool brings together independent measurements from a protein structure, amino-acid substitution properties, sequence conservation, and optional research backends. My main focus has been to make the workflow transparent: each measurement is reported separately, unavailable results are not replaced with invented values, and the report records enough provenance to help reproduce an analysis.
+The project combines coordinate-derived measurements, amino-acid substitution descriptors, optional sequence-conservation analysis, optional ESM-2 inference, and optional stability backends. Results are reported as separate measurements with execution status and provenance. Unavailable results are represented as unavailable rather than replaced with invented values.
 
-> **Important:** This software is a research and educational tool. It is not a clinically validated pathogenicity classifier, a diagnostic tool, or a validated predictor of mutation effects.
+> **Research-use notice:** This software is intended for research and education. It is not a clinically validated pathogenicity classifier, diagnostic tool, or experimentally validated predictor of mutation effects.
 
 ---
 
 ## Table of contents
 
-- [Project overview](#project-overview)
-- [What I implemented and improved](#what-i-implemented-and-improved)
+- [Overview](#overview)
+- [Features](#features)
 - [Analysis workflow](#analysis-workflow)
 - [Measurements and methods](#measurements-and-methods)
 - [Optional research backends](#optional-research-backends)
 - [Installation](#installation)
 - [Quick start](#quick-start)
-- [Command-line usage](#command-line-usage)
+- [Command-line interface](#command-line-interface)
 - [Streamlit application](#streamlit-application)
 - [Docker deployment](#docker-deployment)
+- [Docker Compose](#docker-compose)
+- [FoldX integration](#foldx-integration)
 - [HPC and Apptainer deployment](#hpc-and-apptainer-deployment)
 - [Reports and reproducibility](#reports-and-reproducibility)
 - [Testing and validation](#testing-and-validation)
@@ -30,50 +32,61 @@ The tool brings together independent measurements from a protein structure, amin
 
 ---
 
-## Project overview
+## Overview
 
-I designed this project around a simple question:
+The PDB Mutant Impact Visualizer addresses the following question:
 
 **What structural and sequence-level information can help describe a single amino-acid substitution in a protein?**
 
 For a selected mutation, the pipeline can:
 
-1. Obtain a protein structure from a local PDB file or the RCSB Protein Data Bank.
-2. Parse the structure and validate the requested residue and substitution.
+1. Load a local PDB coordinate file or retrieve a structure from the RCSB Protein Data Bank.
+2. Parse the structure and validate the requested chain, residue, wild-type amino acid, and substitution.
 3. Calculate local structural measurements around the mutation site.
 4. Calculate amino-acid substitution descriptors.
-5. Optionally run sequence conservation analysis.
-6. Optionally calculate an ESM-2 masked-marginal score.
-7. Optionally request a stability estimate from DynaMut2 or run FoldX when separately installed.
-8. Save a structured JSON report with stage status and provenance.
+5. Optionally map the PDB residue to UniProt and run sequence-conservation analysis.
+6. Optionally calculate an ESM-2 masked-marginal log-likelihood score.
+7. Optionally request a stability estimate from DynaMut2 or run FoldX when a licensed installation is available.
+8. Optionally run a trained research model when suitable model weights and data are available.
+9. Save a structured JSON report containing measurements, stage statuses, and provenance.
 
-The pipeline is organized as a directed acyclic graph (DAG). This makes dependencies and execution order explicit and allows optional stages to be skipped or to fail without automatically discarding independent measurements.
+The workflow is organized as a directed acyclic graph (DAG). Dependencies and execution order are explicit. Optional stages can be disabled or can fail without automatically discarding independent measurements.
 
-## What I implemented and improved
+## Features
 
-During my development and audit work, I focused on the following areas:
+- **Structure input:** local PDB coordinate files or RCSB PDB identifiers.
+- **Mutation validation:** chain, author residue numbering, wild-type residue, and substitution checks.
+- **Residue mapping:** residue-level SIFTS mapping between PDB author residue identifiers and UniProt positions.
+- **Local structural analysis:** residue neighborhoods, contacts, interaction candidates, B-factor summaries, and solvent accessibility.
+- **Substitution descriptors:** BLOSUM62, hydropathy, side-chain volume, and approximate charge changes.
+- **Conservation analysis:** optional EMBL-EBI sequence search and Clustal Omega alignment.
+- **Language-model analysis:** optional ESM-2 masked-marginal scoring.
+- **Stability analysis:** optional DynaMut2 service or separately installed FoldX.
+- **Research ML workflow:** optional training and evaluation utilities; no pretrained project-specific predictor is distributed.
+- **Reproducibility:** structure and configuration hashes, dependency information, stage statuses, and report validation.
+- **Interfaces:** command-line interface and Streamlit application.
+- **Deployment:** Docker, Docker Compose, and Apptainer image definitions with a Slurm batch template.
 
-- **Residue-aware PDB-to-UniProt mapping:** I replaced arithmetic residue-number assumptions with residue-level SIFTS XML mapping. The mapping accounts for author residue numbering and insertion codes and rejects ambiguous mappings.
-- **Conservation workflow:** I connected residue mapping with UniProt sequence verification, sequence search, multiple sequence alignment, and amino-acid frequency/entropy summaries.
-- **Stability integration:** I improved FoldX output-file handling, insertion-code safety, executable configuration, and optional `rotabase.txt` handling. I also exercised the DynaMut2 remote workflow.
-- **ESM-2 integration:** I built and tested a separate research container with the optional machine-learning dependencies and ran an actual ESM-2 inference.
-- **Reproducibility:** I improved configuration hashing and local-input provenance so temporary upload paths do not incorrectly change the canonical analysis configuration.
-- **CLI and Streamlit consistency:** I checked that the command-line and browser workflows report matching measurements for the same test structure.
-- **Container deployment:** I built separate default and research Docker images and converted both to Apptainer SIF images.
-- **Testing and code quality:** I ran automated tests, type checking, linting, Docker smoke tests, and report validation.
+### Screenshots
 
-These improvements are documented as software and workflow work. They do not, by themselves, establish biological predictive accuracy.
+**Pipeline architecture**
+
+![Pipeline architecture](docs/assets/pipeline-architecture.png)
+
+**Streamlit interface**
+
+![Streamlit interface](docs/assets/streamlit-interface.png)
 
 ## Analysis workflow
 
-The main workflow contains 13 stages:
+The pipeline contains 13 registered stages:
 
 | Stage | Purpose |
 |---|---|
 | `fetch_structure` | Obtain or load the input structure |
 | `parse_structure` | Parse the coordinate file |
-| `validate_mutation` | Check the requested chain, residue, wild type, and mutation |
-| `conservation` | Optional sequence conservation workflow |
+| `validate_mutation` | Validate the requested chain, residue, wild type, and mutation |
+| `conservation` | Optional sequence-conservation workflow |
 | `contacts` | Calculate local contact and interaction candidates |
 | `language_model` | Optional ESM-2 inference |
 | `local_geometry` | Calculate local structural geometry |
@@ -84,61 +97,83 @@ The main workflow contains 13 stages:
 | `ml_predict` | Optional trained-model prediction |
 | `assemble` | Assemble the final report |
 
-The exact stages executed depend on the selected options. A stage marked `disabled` was not requested or was not configured. A stage marked `failed` was requested but did not complete successfully. These statuses are not interchangeable.
+The exact stages executed depend on the selected options.
+
+Stage statuses have distinct meanings:
+
+- `completed`: the stage ran successfully.
+- `disabled`: the stage was not requested or was not configured.
+- `failed`: the stage was requested but did not complete successfully.
+- `skipped`: an upstream dependency prevented the stage from running.
+
+A disabled stage is not a failed stage. A missing optional result is not replaced with zero or another placeholder value.
 
 ## Measurements and methods
 
 ### Local structure
 
-The local structural analysis includes measurements such as:
+The local structural analysis can report:
 
-- Nearby residues within a defined distance.
+- Nearby residues within a selected distance.
 - Site and protein B-factor summaries.
-- Side-chain contact candidates.
+- Side-chain contact residues.
 - Geometric hydrogen-bond candidates.
 - Salt-bridge candidates.
-- Disulfide and interface-residue indicators.
-- Solvent-accessible surface area (SASA) and relative SASA.
+- Disulfide indicators.
+- Interface-residue indicators.
+- Solvent-accessible surface area (SASA).
+- Relative solvent accessibility.
 
-These are structural observations. For example, a distance-based hydrogen-bond candidate is not proof of an energetically favorable or experimentally confirmed hydrogen bond.
+These are structural observations. A distance-based hydrogen-bond candidate is not proof of an energetically favorable or experimentally confirmed hydrogen bond.
 
 ### Amino-acid substitution descriptors
 
-The pipeline reports independent descriptors, including:
+The pipeline reports independent substitution descriptors, including:
 
 - BLOSUM62 substitution score.
-- Hydropathy change.
+- Kyte-Doolittle hydropathy change.
 - Approximate side-chain volume change.
 - Approximate charge change.
 
-These descriptors summarize amino-acid properties and do not replace structural or experimental analysis.
+These descriptors summarize amino-acid properties. They do not replace structural or experimental analysis.
 
 ### Sequence conservation
 
-The conservation workflow uses SIFTS residue-level mapping to connect a PDB residue with a UniProt position. It can then use sequence-search and alignment services to estimate observed amino-acid frequencies and Shannon entropy at the aligned position.
+The optional conservation workflow uses residue-level SIFTS mapping to connect a PDB author residue to a UniProt position. It then uses sequence-search and alignment services to estimate observed amino-acid frequencies, alignment coverage, and Shannon entropy at the mapped position.
 
-The reported entropy depends on the homologues returned and the alignment. It is not a ConSurf grade or a pathogenicity score.
+The reported entropy depends on the homologues returned and the resulting alignment. It is not a ConSurf grade, phylogenetic conservation score, or pathogenicity score.
 
 ### ESM-2
 
-The optional ESM-2 workflow calculates a masked-marginal log-likelihood (LLR) score for the wild-type and mutant amino acids in sequence context.
+The optional ESM-2 workflow calculates a masked-marginal log-likelihood ratio (LLR) for the wild-type and mutant amino acids in sequence context.
 
-The score is an evolutionary plausibility measure. It is not a ΔΔG value, a clinical classification, or a validated functional prediction.
+The score represents evolutionary plausibility. It is not a ΔΔG value, clinical classification, or validated functional prediction.
+
+A negative LLR indicates that the mutant amino acid is less plausible than the wild-type amino acid under the selected model and sequence context.
 
 ### Stability
 
-The pipeline supports optional stability backends:
+Two optional stability backends are supported:
 
 - **DynaMut2:** a remote prediction service.
-- **FoldX:** a separately licensed program that must be installed and configured by the user.
+- **FoldX:** separately licensed software that must be installed and configured by the user.
 
-The sign convention differs between backends and is recorded in the report. Results from different backends should not be compared without checking their documented conventions and methods.
+The sign convention differs between backends:
+
+- DynaMut2: positive values indicate stabilizing predictions.
+- FoldX: positive ΔΔG values indicate destabilizing predictions.
+
+Values from different backends must not be compared without checking their methods and sign conventions. A service prediction is not an experimental measurement.
+
+### No composite impact score
+
+The pipeline does not combine stability, conservation, B-factor, residue-neighbor count, or substitution descriptors into a single mutation-impact score. These measurements estimate different quantities and remain separate for interpretation.
 
 ---
 
 ## Optional research backends
 
-Optional services and model weights are not silently enabled.
+Optional remote services and model weights are not silently enabled. Select the required backend explicitly.
 
 ### ESM-2
 
@@ -158,11 +193,13 @@ pdbmi run \
   --esm-model facebook/esm2_t12_35M_UR50D
 ```
 
-The first run may need to download model weights. Keep the model cache in persistent storage if you use containers.
+The first run may download model weights. Use persistent storage for the model cache when running inside containers.
+
+The research Docker image uses CPU-only PyTorch in the validated configuration. GPU execution has not been verified.
 
 ### DynaMut2
 
-DynaMut2 sends the submitted structure and mutation information to an external service. Do not use this backend for data that you are not permitted to share with that service.
+DynaMut2 submits the supplied structure and mutation information to an external service. Do not use this backend for data that is not permitted to be shared with that service.
 
 Example:
 
@@ -174,9 +211,11 @@ pdbmi run \
   --stability dynamut2
 ```
 
+Remote service availability, queue behavior, and returned predictions are controlled by the service provider.
+
 ### EMBL-EBI conservation
 
-The EBI workflow uses remote sequence-search and alignment services and requires a contact email.
+The EBI workflow uses remote sequence-search and alignment services. A valid contact email is required for programmatic job submission.
 
 Example:
 
@@ -189,17 +228,23 @@ pdbmi run \
   --email you@example.org
 ```
 
+The workflow resolves the PDB author residue through SIFTS, verifies the mapped UniProt sequence, searches for homologues, retrieves hit sequences, and aligns them with Clustal Omega.
+
+For a user-supplied structure without a PDB identifier, provide a curated UniProt accession and 1-based UniProt position when required by the CLI. The program does not guess an uncertain residue mapping.
+
 ### FoldX
 
-FoldX is licensed separately and is not bundled with this project. I added support for configuring the executable through `--foldx-exe`, the run configuration, or the `FOLDX_EXE` environment variable.
+FoldX is licensed separately and is not bundled with this project. Configure the executable through the `--foldx-exe` option, run configuration, or `FOLDX_EXE` environment variable.
 
 Keep the licensed executable and supporting files such as `rotabase.txt` outside source control. Follow the FoldX licence and installation instructions.
 
+FoldX execution has been tested with simulated executables for software integration. A licensed production FoldX installation has not been used for a validated production run.
+
 ### Machine-learning prediction
 
-The `ml_predict` stage requires a trained model and suitable labelled data. I have not claimed predictive performance without a real experimental dataset and an appropriate evaluation design.
+The `ml_predict` stage requires a trained model and suitable labelled data. No pretrained project-specific model weights are distributed.
 
-For research evaluation, use protein- or sequence-cluster-aware splits to reduce data leakage. Grouping only by PDB ID is not necessarily homology-aware.
+Predictive performance must not be claimed without a real experimental dataset and an appropriate evaluation design. Protein- or sequence-cluster-aware splits are recommended to reduce data leakage. Grouping only by PDB ID is not necessarily homology-aware.
 
 ---
 
@@ -207,10 +252,11 @@ For research evaluation, use protein- or sequence-cluster-aware splits to reduce
 
 ### Requirements
 
-- Python 3.12 is the recommended runtime.
+- Python 3.10 or later; Python 3.12 is the tested container runtime.
 - A local PDB coordinate file or a four-character RCSB PDB identifier.
-- Git, if cloning the repository.
+- Git, when cloning the repository.
 - Docker is optional but recommended for a consistent environment.
+- Apptainer is optional for HPC deployment.
 
 Clone the repository:
 
@@ -222,34 +268,48 @@ cd PDB-Mutant-Impact-Visualizer
 Create and activate a virtual environment:
 
 ```bash
-python3.12 -m venv .venv
+python3 -m venv .venv
 source .venv/bin/activate
 ```
 
-Install the base project:
+Upgrade pip and install the base project:
 
 ```bash
 python -m pip install --upgrade pip
 python -m pip install -e .
 ```
 
-For development and testing:
+For the Streamlit application, development tools, and plotting dependencies:
 
 ```bash
-python -m pip install -e ".[dev]"
+python -m pip install -e ".[app,dev,plots]"
 ```
 
-For the Streamlit application and ESM-2 dependencies:
+For the ESM-2 machine-learning dependencies:
 
 ```bash
-python -m pip install -e ".[app,ml]"
+python -m pip install -e ".[ml]"
 ```
 
-If your project configuration defines these extras separately, install the extras required for your intended workflow.
+For the application and ESM-2 dependencies together:
+
+```bash
+python -m pip install -e ".[app,ml,plots]"
+```
+
+The available extras are defined in `pyproject.toml`:
+
+| Extra | Dependencies |
+|---|---|
+| `app` | Streamlit and Plotly |
+| `plots` | Matplotlib |
+| `ml` | PyTorch and Transformers |
+| `test` | Pytest and Matplotlib |
+| `dev` | Pytest, Matplotlib, Mypy, Ruff, pre-commit, and type stubs |
 
 ## Quick start
 
-Run a mutation analysis using a PDB identifier:
+### Analyze a mutation from an RCSB PDB identifier
 
 ```bash
 pdbmi run \
@@ -261,7 +321,7 @@ pdbmi run \
   --output data/results/6OIM_T50A.json
 ```
 
-For a local structure:
+### Analyze a local structure
 
 ```bash
 pdbmi run \
@@ -273,9 +333,9 @@ pdbmi run \
   --output data/results/local_A50V.json
 ```
 
-Use the author residue numbering present in the coordinate file. If the residue has an insertion code, provide it using `--insertion-code`.
+Use the author residue numbering present in the coordinate file. For a residue with an insertion code, use the `--insertion-code` option where supported. The FoldX stage rejects insertion-coded mutations rather than risk targeting the wrong residue.
 
-## Command-line usage
+## Command-line interface
 
 Display the available commands:
 
@@ -301,13 +361,18 @@ Reproduce deterministic offline fields from a report:
 pdbmi reproduce data/results/6OIM_T50A.json
 ```
 
-The exact options available depend on the installed project version. Use the command help from the image or environment that you are running.
+The research CLI also provides batch and research utilities. Use the installed version's command help to inspect available commands and parameters:
+
+```bash
+pdbmi train --help
+pdbmi scan --help
+```
 
 ## Streamlit application
 
 The project includes a Streamlit interface for submitting a structure and mutation through a browser.
 
-Start it with:
+Start the application:
 
 ```bash
 streamlit run app.py
@@ -319,11 +384,13 @@ The application is commonly available at:
 http://localhost:8501
 ```
 
-For a persistent deployment, mount the data directory so uploaded structures, downloaded structures, reports, and model caches are not lost when the container is removed.
+For persistent deployment, mount the data directory so uploaded structures, downloaded structures, reports, and model caches are not lost when a container is removed.
+
+Do not expose the application publicly without suitable authentication and network controls.
 
 ## Docker deployment
 
-Build the default image:
+### Build the default image
 
 ```bash
 docker build -t pdbmi-audit:local .
@@ -335,6 +402,22 @@ Run the CLI help:
 docker run --rm pdbmi-audit:local pdbmi --help
 ```
 
+Run the CLI against a local structure while keeping generated data on the host:
+
+```bash
+mkdir -p data
+
+docker run --rm \
+  -v "$PWD/data:/opt/pdb-mutant-impact-visualizer/data" \
+  -v "$PWD/tests/fixtures:/fixtures:ro" \
+  pdbmi-audit:local \
+  pdbmi run \
+    --structure /fixtures/tiny_test.pdb \
+    --chain A \
+    --mutation A50V \
+    --output /opt/pdb-mutant-impact-visualizer/data/results/A50V.json
+```
+
 Run the Streamlit application:
 
 ```bash
@@ -344,49 +427,157 @@ docker run --rm \
   pdbmi-audit:local
 ```
 
-Build the research image with the application and ML extras:
+Open `http://localhost:8501` in a browser.
+
+### Build the research image
+
+The research image includes the application and optional ML/plotting dependencies:
 
 ```bash
 docker build \
-  --build-arg EXTRAS=app,ml \
+  --build-arg EXTRAS=app,ml,plots \
   -t pdbmi-research:local .
 ```
 
-The research image used in my validation contains CPU-only PyTorch. GPU execution has not been verified.
+The validated research image uses CPU-only PyTorch. GPU execution is not verified.
 
-The optional FoldX Compose override requires a real licensed installation directory. Do not use a placeholder directory to run an analysis.
+The optional FoldX Compose override requires a real licensed installation directory. A placeholder directory must not be used for an analysis.
+
+## Docker Compose
+
+The base Compose file defines the Streamlit application and optional CLI and research services.
+
+Start the application:
+
+```bash
+docker compose up --build app
+```
+
+Run a CLI command:
+
+```bash
+docker compose --profile cli run --rm cli \
+  run --pdb 1AKI \
+  --chain A \
+  --mutation S50V \
+  --output data/results/1AKI_S50V.json
+```
+
+Run the research service:
+
+```bash
+docker compose --profile research run --rm research \
+  scan --pdb 1AKI \
+  --chain A \
+  --positions 50 \
+  --esm-model facebook/esm2_t12_35M_UR50D
+```
+
+The Compose configuration mounts `./data` into the container for persistent structures, reports, and caches.
+
+### Optional FoldX Compose override
+
+Set `FOLDX_DIR` to the absolute path of a real, licensed FoldX installation directory:
+
+```bash
+FOLDX_DIR=/absolute/path/to/foldx \
+docker compose \
+  -f compose.yaml \
+  -f compose.foldx.yaml \
+  up --build app
+```
+
+The FoldX directory is mounted read-only at `/opt/foldx`. The executable path can be overridden with `FOLDX_CONTAINER_EXE` when the executable has a different name or location inside that directory.
+
+---
 
 ## HPC and Apptainer deployment
 
-I built and tested two Apptainer images locally under WSL2:
+The repository includes two Apptainer definition files and a Slurm batch template:
 
-- `hpc/build/pdbmi-audit.sif` — default application image.
-- `hpc/build/pdbmi-research.sif` — research image with ML dependencies.
+- `hpc/pdbmi.def` — default application image.
+- `hpc/pdbmi-research.def` — research image with ML dependencies.
+- `hpc/pdbmi.sbatch` — configurable Slurm batch template.
 
-Build the default SIF image from the Docker archive:
+The SIF images and Docker archives are generated build artifacts. They are not stored in the repository and must be created in the deployment environment.
+
+### Build the default Apptainer image
+
+Build and export the Docker image:
 
 ```bash
+mkdir -p hpc/build
+
 docker build -t pdbmi-audit:local .
 docker save -o hpc/build/pdbmi-audit.tar pdbmi-audit:local
-apptainer build hpc/build/pdbmi-audit.sif hpc/pdbmi.def
+```
+
+Build the SIF image:
+
+```bash
+apptainer build \
+  hpc/build/pdbmi-audit.sif \
+  hpc/pdbmi.def
+```
+
+### Build the research Apptainer image
+
+Build and export the research Docker image:
+
+```bash
+docker build \
+  --build-arg EXTRAS=app,ml,plots \
+  -t pdbmi-research:local .
+
+docker save \
+  -o hpc/build/pdbmi-research.tar \
+  pdbmi-research:local
 ```
 
 Build the research SIF image:
 
 ```bash
-docker build --build-arg EXTRAS=app,ml -t pdbmi-research:local .
-docker save -o hpc/build/pdbmi-research.tar pdbmi-research:local
-apptainer build hpc/build/pdbmi-research.sif hpc/pdbmi-research.def
+apptainer build \
+  hpc/build/pdbmi-research.sif \
+  hpc/pdbmi-research.def
 ```
 
-Check an image:
+### Check the images
 
 ```bash
 apptainer exec hpc/build/pdbmi-audit.sif pdbmi --help
 apptainer exec hpc/build/pdbmi-research.sif pdbmi --help
 ```
 
-A Slurm batch template is provided at:
+### Run an analysis with Apptainer
+
+```bash
+mkdir -p hpc/results
+
+apptainer exec \
+  --bind "$PWD:$PWD" \
+  --pwd "$PWD" \
+  hpc/build/pdbmi-audit.sif \
+  pdbmi run \
+    --structure "$PWD/tests/fixtures/tiny_test.pdb" \
+    --chain A \
+    --mutation A50V \
+    --stability none \
+    --conservation none \
+    --output "$PWD/hpc/results/A50V.json" \
+    --strict
+```
+
+Validate the report:
+
+```bash
+apptainer exec hpc/build/pdbmi-audit.sif \
+  pdbmi validate hpc/results/A50V.json
+```
+
+### Slurm batch execution
+
+The batch template is located at:
 
 ```text
 hpc/pdbmi.sbatch
@@ -397,20 +588,35 @@ Example submission from a cluster login node:
 ```bash
 mkdir -p hpc/results
 
+PDBMI_SIF="$PWD/hpc/build/pdbmi-audit.sif" \
 PDBMI_STRUCTURE="$PWD/data/input.pdb" \
 PDBMI_CHAIN=A \
 PDBMI_MUTATION=A50V \
+PDBMI_STABILITY=none \
+PDBMI_CONSERVATION=none \
 PDBMI_DATA_DIR="$PWD/hpc/results" \
 sbatch hpc/pdbmi.sbatch
 ```
 
-The batch script is a template. Adapt CPU, memory, time, partition, GPU, filesystem, and module settings to the target cluster. The structure file and SIF image must be accessible from the compute node.
+The batch template supports these environment variables:
 
-**Validation boundary:** I tested Docker-to-SIF conversion, local Apptainer execution, report validation, deterministic reproduction, and local batch-script execution. I did not submit a job to a real Slurm cluster. The WSL environment did not provide a Slurm scheduler. GPU execution is also unverified.
+| Variable | Default | Purpose |
+|---|---|---|
+| `PDBMI_SIF` | `hpc/build/pdbmi-audit.sif` | Apptainer image path |
+| `PDBMI_STRUCTURE` | `tests/fixtures/tiny_test.pdb` | Input structure |
+| `PDBMI_CHAIN` | `A` | Chain identifier |
+| `PDBMI_MUTATION` | `A50V` | Mutation |
+| `PDBMI_STABILITY` | `none` | `none`, `dynamut2`, or `foldx` |
+| `PDBMI_CONSERVATION` | `none` | `none` or `ebi` |
+| `PDBMI_DATA_DIR` | `hpc/results` | Output and cache directory |
+
+The batch script is a template. Adapt CPU, memory, time, partition, GPU, filesystem, and module settings to the target cluster. The SIF image and structure file must be accessible from the compute node. Confirm the cluster's container and network policies before enabling remote services.
+
+**Validation boundary:** Default and research SIF images have been built and executed locally under WSL2. Local Apptainer report validation and deterministic reproduction have been checked. A job has not been submitted to a real Slurm cluster. GPU execution is also unverified.
 
 ## Reports and reproducibility
 
-The pipeline writes a JSON report containing information such as:
+The pipeline writes a structured JSON report containing information such as:
 
 - Mutation and structure identifiers.
 - Structure SHA-256.
@@ -421,19 +627,25 @@ The pipeline writes a JSON report containing information such as:
 - Remote-service metadata when applicable.
 - A reproduction command.
 
-The structure hash identifies the coordinate file. The configuration hash identifies the analysis settings. They serve different purposes.
+The structure hash identifies the exact coordinate file. The configuration hash identifies the analysis settings. These hashes serve different purposes.
 
-The pipeline does not calculate a composite mutation-impact score. Independent measurements remain separate so that users can interpret them according to their own scientific context.
+The configuration hash excludes machine-specific temporary input paths and other non-canonical values. Remote service results are recorded with service metadata, but remote jobs are not rerun by the deterministic reproduction command because external databases and services can change.
+
+The pipeline does not calculate a composite mutation-impact score. Independent measurements remain separate so they can be interpreted in the relevant scientific context.
 
 ## Testing and validation
 
-I ran the automated software checks in the Docker-based development environment. The recorded validation snapshot on 18 December 2026 was:
+The automated software checks were run in the Docker-based Python 3.12 development environment. The recorded validation snapshot is from **18 December 2026**.
 
 | Check | Result |
 |---|---|
 | Automated regression suite | 125 passed, 1 deselected |
 | Mypy | No issues in 25 source files |
 | Ruff | All checks passed |
+| DAG documentation test | 1 passed |
+| Offline smoke test | Passed |
+| Report validation | Passed |
+| Deterministic reproduction | Passed |
 | Docker build and CLI smoke test | Passed |
 | Docker Compose | Base file and base plus FoldX override configuration validated |
 | CLI and Streamlit parity | Matching measurements and configuration/structure hashes on the same test fixture |
@@ -445,20 +657,20 @@ I ran the automated software checks in the Docker-based development environment.
 | Apptainer report checks | Report validation and deterministic reproduction passed |
 | Slurm | Batch script syntax and local execution tested; real cluster submission not tested |
 
-### Live ESM-2 and DynaMut2 example
+### Reproduced live ESM-2 and DynaMut2 example
 
-For 6OIM chain A T50A, the research image completed the ESM-2 and DynaMut2 stages.
+For 6OIM, chain A, mutation T50A, the research image completed the ESM-2 and DynaMut2 stages.
 
-- DynaMut2 returned a service prediction of **-0.267 kcal/mol**.
+- DynaMut2 service prediction: **-0.267 kcal/mol**.
 - ESM-2 model: `facebook/esm2_t12_35M_UR50D`.
 - ESM-2 masked-marginal LLR: **-1.779342**.
-- The ESM-2 input sequence length was 169 residues.
+- ESM-2 input sequence length: 169 residues.
 
-These are outputs from one tested input, not evidence of general predictive accuracy.
+These values describe one tested input. They do not establish general predictive accuracy.
 
-### Live conservation example
+### Reproduced live conservation example
 
-For the same mutation, the EBI workflow completed BLAST and Clustal Omega jobs.
+For the same mutation, the EMBL-EBI workflow completed BLAST and Clustal Omega jobs.
 
 - UniProt accession: `P01116`.
 - UniProt position: `50`.
@@ -468,38 +680,47 @@ For the same mutation, the EBI workflow completed BLAST and Clustal Omega jobs.
 - Column coverage: `30`.
 - Shannon entropy: `0.0` bits.
 
-This describes the returned homologous sequence set and alignment. It is not a ConSurf grade or pathogenicity score.
+This result describes the returned homologous sequence set and alignment. It is not a ConSurf grade or pathogenicity score.
 
-### Remaining validation work
+### Additional validation required
 
-The following work remains separate:
+The following work remains separate from the completed software checks:
 
 - Run FoldX using a real licensed production installation.
 - Train and evaluate the ML model using a suitable real experimental dataset.
 - Test GPU execution if GPU support is required.
-- Submit and monitor the batch job on a real Slurm cluster.
+- Submit and monitor a batch job on a real Slurm cluster.
+- Evaluate biological performance on appropriate independent benchmarks.
 
 The small PDB fixture used for software tests is not a biological benchmark.
 
 ## Scientific limitations
 
-I do not present this tool as a clinical or experimentally validated predictor.
+This software is not a clinical or experimentally validated mutation-effect predictor.
 
 Important limitations include:
 
 - The pipeline analyzes a supplied structure; it does not generally build and relax a mutant structure.
 - Missing residues, alternate locations, model selection, ligands, waters, and biological assembly choices can affect measurements.
+- The current mutation-analysis workflow is designed around PDB-format coordinate input; end-to-end mmCIF mutation analysis is not established by the validation snapshot.
 - Distance-based contacts and hydrogen-bond candidates are geometric observations, not energetic calculations.
 - B-factors are contextual metadata and should not be interpreted as mutation-induced flexibility.
+- B-factor interpretation requires care for predicted structures, where the field may contain confidence values such as pLDDT.
 - Conservation depends on residue mapping, homolog selection, sequence coverage, and alignment quality.
 - ESM-2 evolutionary plausibility scores are not ΔΔG values or clinical predictions.
 - ML performance is unknown until a suitable dataset is trained and evaluated using leakage-aware validation.
-- Remote services may change, become unavailable, or return results that cannot be exactly reproduced later.
+- Grouping only by PDB identifier does not guarantee homology-aware separation between training and test data.
+- Remote services may change, become unavailable, apply rate limits, or return results that cannot be exactly reproduced later.
 - A successful software run does not establish biological accuracy.
+- FoldX is separately licensed and requires a user-provided installation.
+
+For additional details, see:
+
+- [`docs/scientific-methods.md`](docs/scientific-methods.md)
+- [`docs/LIMITATIONS_AND_VALIDATION.md`](docs/LIMITATIONS_AND_VALIDATION.md)
+- [`docs/RESEARCH_PROTOCOL.md`](docs/RESEARCH_PROTOCOL.md)
 
 ## Project structure
-
-The main repository contains:
 
 ```text
 PDB-Mutant-Impact-Visualizer/
@@ -512,26 +733,35 @@ PDB-Mutant-Impact-Visualizer/
 │   ├── stability.py
 │   └── stages.py
 ├── tests/
+│   └── fixtures/
 ├── docs/
+│   ├── assets/
+│   ├── ARCHITECTURE.md
+│   ├── LIMITATIONS_AND_VALIDATION.md
+│   ├── scientific-methods.md
+│   ├── RESEARCH_PROTOCOL.md
+│   └── RESULTS.md
 ├── hpc/
-│   ├── build/
 │   ├── pdbmi.def
 │   ├── pdbmi-research.def
 │   └── pdbmi.sbatch
 ├── compose.yaml
 ├── compose.foldx.yaml
 ├── Dockerfile
+├── Makefile
 ├── README.md
 ├── pyproject.toml
 └── LICENSE
 ```
 
-The exact files may change as the project develops.
+Generated files such as Apptainer SIF images, Docker archives, model caches, temporary logs, and analysis results are local artifacts and are not required in source control.
 
 ## References
 
 - RCSB Protein Data Bank: https://www.rcsb.org/
-- SIFTS: https://www.ebi.ac.uk/pdbe/docs/sifts/
+- RCSB PDB file download services: https://www.rcsb.org/docs/programmatic-access/file-download-services
+- PDBe SIFTS mapping service: https://www.ebi.ac.uk/pdbe/coordinates/
+- SIFTS documentation: https://www.ebi.ac.uk/pdbe/docs/sifts/
 - UniProt: https://www.uniprot.org/
 - EMBL-EBI Job Dispatcher: https://www.ebi.ac.uk/jdispatcher/
 - ESM repository: https://github.com/facebookresearch/esm
@@ -541,13 +771,14 @@ The exact files may change as the project develops.
 - Apptainer documentation: https://apptainer.org/docs/
 - Slurm documentation: https://slurm.schedmd.com/
 
-Please also consult the project documentation in `docs/`, especially:
+Additional project documentation:
 
-- `docs/ARCHITECTURE.md`
-- `docs/scientific-methods.md`
-- `docs/LIMITATIONS_AND_VALIDATION.md`
-- `docs/RESEARCH_PROTOCOL.md`
-- `docs/RESULTS.md`
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
+- [`docs/scientific-methods.md`](docs/scientific-methods.md)
+- [`docs/LIMITATIONS_AND_VALIDATION.md`](docs/LIMITATIONS_AND_VALIDATION.md)
+- [`docs/RESEARCH_PROTOCOL.md`](docs/RESEARCH_PROTOCOL.md)
+- [`docs/RESULTS.md`](docs/RESULTS.md)
+- [`SECURITY.md`](SECURITY.md)
 
 ## License
 
