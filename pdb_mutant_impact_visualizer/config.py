@@ -62,6 +62,26 @@ class RunConfig:
             raise ValueError("FoldX was selected; provide its executable with --foldx-exe.")
         if self.conservation_backend == "ebi" and (not self.email or "@" not in self.email):
             raise ValueError("EBI conservation requires a valid contact email address (--email).")
+
+        if self.uniprot_accession is not None:
+            self.uniprot_accession = self.uniprot_accession.strip()
+            if not self.uniprot_accession:
+                raise ValueError("UniProt accession cannot be empty.")
+
+        if (self.uniprot_accession is None) != (self.uniprot_position is None):
+            raise ValueError(
+                "UniProt accession and position must be supplied together."
+            )
+
+        if self.uniprot_position is not None and (
+            isinstance(self.uniprot_position, bool)
+            or not isinstance(self.uniprot_position, int)
+            or self.uniprot_position < 1
+        ):
+            raise ValueError(
+                "UniProt position must be a positive 1-based integer."
+            )
+
         if self.conservation_backend == "ebi" and not self.pdb_id and not (
             self.uniprot_accession and self.uniprot_position
         ):
@@ -78,7 +98,10 @@ class RunConfig:
         data = asdict(self)
         for name in SECRET_FIELDS:
             data["email_provided"] = bool(data.pop(name))
-        data["structure_path"] = Path(data["structure_path"]).name if data["structure_path"] else None
+        structure_name = self.source_name or self.structure_path
+        data["structure_path"] = (
+            Path(structure_name).name if structure_name else None
+        )
         data["foldx_executable"] = Path(data["foldx_executable"]).name if data["foldx_executable"] else None
         data["output_root"] = None  # where files land does not change the science
         data["ml_model_path"] = Path(data["ml_model_path"]).name if data["ml_model_path"] else None
@@ -87,7 +110,14 @@ class RunConfig:
         return data
 
     def sha256(self) -> str:
-        payload = json.dumps(self.public_dict(), sort_keys=True, separators=(",", ":"))
+        """Hash analysis settings independently of local filesystem paths.
+
+        The coordinate content is fingerprinted separately as structure.sha256.
+        Temporary upload filenames must not change the configuration hash.
+        """
+        data = self.public_dict()
+        data["structure_path"] = None
+        payload = json.dumps(data, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
     @classmethod

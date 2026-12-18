@@ -28,12 +28,14 @@ COPY cli.py app.py ./
 COPY .streamlit ./.streamlit
 COPY pdb_mutant_impact_visualizer ./pdb_mutant_impact_visualizer
 
-RUN python -m pip install --upgrade pip \
+ENV PIP_DEFAULT_TIMEOUT=180 PIP_RETRIES=10 PIP_RESUME_RETRIES=10
+
+RUN python -m pip install --timeout 180 --retries 20 --upgrade pip setuptools wheel \
     && CONSTRAINT="-c constraints.txt" \
     && case ",${EXTRAS}," in \
          *,ml,*) python -m pip install ${CONSTRAINT} torch --extra-index-url "${TORCH_INDEX}" ;; \
        esac \
-    && python -m pip install ${CONSTRAINT} ".[${EXTRAS}]" \
+    && python -m pip install --timeout 180 --retries 20 --no-build-isolation ${CONSTRAINT} ".[${EXTRAS}]" \
     && useradd --create-home --uid 10001 --shell /usr/sbin/nologin app \
     && mkdir -p data \
     && chown -R app:app /opt/pdb-mutant-impact-visualizer

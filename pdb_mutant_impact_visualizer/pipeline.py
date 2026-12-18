@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from .config import RunConfig
 from .dag import RunOutcome, StageFailure
@@ -49,12 +49,11 @@ def run_pipeline(
         cause = exc.cause
 
         # Preserve diagnostic information without wrapping the original error.
-        setattr(
-            cause,
-            "stage_records",
-            [record.to_dict() for record in exc.records],
-        )
-        setattr(cause, "failed_stage", exc.stage)
+        diagnostic_cause = cast(Any, cause)
+        diagnostic_cause.stage_records = [
+            record.to_dict() for record in exc.records
+        ]
+        diagnostic_cause.failed_stage = exc.stage
 
         raise cause from exc
 

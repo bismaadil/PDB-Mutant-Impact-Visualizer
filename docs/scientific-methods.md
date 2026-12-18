@@ -2,17 +2,17 @@
 
 ## Inputs and residue numbering
 
-The application reads deposited PDB-format coordinates and uses the selected model's author chain and residue numbering. It rejects missing residues, non-standard amino acids, and mismatches between the requested wild-type amino acid and the structure. Insertion codes can be supplied for CLI analyses. The exact coordinate file is recorded by SHA-256 digest.
+The application reads deposited PDB-format coordinates and uses the selected model's author chain and residue numbering. It rejects missing residues, non-standard amino acids, and mismatches between the requested wild-type amino acid and the structure. Insertion codes can be supplied for CLI analyses. The SIFTS range mapper accepts insertion codes only when they exactly match a mapped segment endpoint; insertion-coded residues inside a mapped segment are rejected rather than assigned an uncertain UniProt position. FoldX's Individual List format cannot encode PDB insertion codes, so the FoldX stage rejects such requests rather than risk mutating the wrong residue. The exact coordinate file is recorded by SHA-256 digest.
 
 ## Stability
 
 - **DynaMut2** submits the supplied PDB file, chain, and single mutation to its public job API. The returned value and job identifier are preserved as service output. A service prediction is not an experimental measurement. Cite the DynaMut2 publication when reporting results.
-- **FoldX** runs local `RepairPDB` followed by `BuildModel`, then reads the `total energy` field from the `Dif_*.fxout` difference output. FoldX is separate software with its own license terms; obtain and install it yourself. Check the raw output and FoldX version for research use.
+- **FoldX** runs local `RepairPDB` followed by `BuildModel`, then reads the `total energy` field from the generated `Dif_*.fxout` difference output. If `rotabase.txt` is present beside the executable, it is copied into the isolated run directory for installations that require it. FoldX is separate software with its own license terms; obtain and install it yourself. Check the raw output and FoldX version for research use.
 - Stability prediction can be disabled. A failed or omitted backend is represented as missing; the program does not substitute zero.
 
 ## Conservation
 
-The optional EMBL-EBI path resolves a PDB author residue through PDBe SIFTS, verifies that the resolved UniProt sequence has the expected wild-type residue, searches UniProtKB/Swiss-Prot using EBI NCBI BLAST+, retrieves hit sequences through Dbfetch, and aligns them with Clustal Omega. The output reports the observed amino-acid counts, non-gap coverage, and Shannon entropy at the aligned query position. It is not a ConSurf score, a phylogenetic conservation model, or a pathogenicity classifier. Homolog selection and database contents influence the result; inspect the returned alignment and identifiers.
+The optional EMBL-EBI path resolves a PDB author residue through the PDBe SIFTS v2 mapping API, verifies that the resolved UniProt sequence has the expected wild-type residue, searches UniProtKB/Swiss-Prot using EBI NCBI BLAST+, retrieves hit sequences through Dbfetch, and aligns them with Clustal Omega. The output reports the observed amino-acid counts, non-gap coverage, and Shannon entropy at the aligned query position. It is not a ConSurf score, a phylogenetic conservation model, or a pathogenicity classifier. Homolog selection and database contents influence the result; inspect the returned alignment and identifiers.
 
 EMBL-EBI requests are subject to service terms, rate limits, job retention, and availability. A valid contact email is required for programmatic submission. For a user-supplied PDB without a PDB ID, provide a curated UniProt accession and 1-based UniProt position; the program does not guess this mapping.
 

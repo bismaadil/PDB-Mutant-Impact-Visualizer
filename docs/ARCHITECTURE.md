@@ -62,6 +62,6 @@ Top-level keys: `schema_version, software, dependency_versions, analyzed_at_utc,
 
 ## Security notes
 
-- Web app: FoldX path only from `FOLDX_EXE`; uploads capped (`.streamlit/config.toml`, 50 MB); temp files deleted.
+- Web app and CLI: FoldX executable path can be supplied through `FOLDX_EXE`; the CLI's explicit `--foldx-exe` option and configuration-file value take priority. The optional `compose.foldx.yaml` override mounts the licensed FoldX directory read-only at `/opt/foldx`. Web uploads are capped (`.streamlit/config.toml`, 50 MB); temporary files are deleted.
 - Remote submission (DynaMut2, EBI) is opt-in and described in `SECURITY.md`.
 - Do not expose the app publicly without authentication.

@@ -25,3 +25,16 @@ data/results/
 data/hf-cache/
 data/results/
 .ruff_cache/
+
+# Licensed FoldX files: never commit or include in Docker build context
+/foldx/
+/FoldX/
+/vendor/foldx/
+/vendor/FoldX/
+**/rotabase.txt
+/hpc/build/
+/hpc/logs/
+/hpc/results/
+
+# Local Hugging Face model cache
+hpc/cache/

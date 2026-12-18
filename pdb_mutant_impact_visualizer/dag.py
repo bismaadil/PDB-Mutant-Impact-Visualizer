@@ -53,7 +53,7 @@ class Stage:
     enabled: Callable[[Mapping[str, Any]], bool] | None = None
     label: str = ""
     kind: str = "compute"  # input | compute | remote | output  (diagram styling)
-    remote: bool = False   # contacts a network service / external program
+    remote: bool | Callable[[Mapping[str, Any]], bool] = False
 
     def display(self) -> str:
         return self.label or self.name
@@ -152,14 +152,14 @@ class Graph:
         status: dict[str, Status] = {}
         for name in self._order:
             stage = self.stages[name]
+            ctx: dict[str, Any] = {**context, **outputs}
             base = StageRecord(
                 name=name,
                 status="ok",
-                remote=stage.remote,
+                remote=stage.remote(ctx) if callable(stage.remote) else stage.remote,
                 optional=stage.optional,
                 depends_on=list(stage.deps) + list(stage.after),
             )
-            ctx: dict[str, Any] = {**context, **outputs}
             if stage.enabled is not None and not stage.enabled(ctx):
                 base.status = "disabled"
             elif any(status[d] in {"failed", "skipped"} for d in stage.deps):

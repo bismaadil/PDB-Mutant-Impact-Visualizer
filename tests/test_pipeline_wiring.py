@@ -337,3 +337,28 @@ def test_conservation_pipeline_preserves_submitted_ebi_job_ids(
 
     # The final report, including failure metadata, must remain serialisable.
     json.dumps(data)
+
+def test_graph_records_context_dependent_remote_flag():
+    from pdb_mutant_impact_visualizer.dag import Graph, Stage
+
+    graph = Graph([
+        Stage(
+            "fetch",
+            lambda _ctx: "structure",
+            remote=lambda ctx: bool(ctx["is_remote"]),
+        )
+    ])
+
+    assert graph.run({"is_remote": False}).record("fetch").remote is False
+    assert graph.run({"is_remote": True}).record("fetch").remote is True
+
+
+def test_fetch_structure_remote_flag_depends_on_input_source():
+    from types import SimpleNamespace
+    from pdb_mutant_impact_visualizer.stages import build_graph
+
+    predicate = build_graph().stages["fetch_structure"].remote
+
+    assert callable(predicate)
+    assert predicate({"config": SimpleNamespace(pdb_id="1AKI")}) is True
+    assert predicate({"config": SimpleNamespace(pdb_id=None)}) is False

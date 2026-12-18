@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -65,6 +66,14 @@ def run_command(
             if not chain or not mutation:
                 raise click.UsageError("--chain and --mutation are required (or supply --config).")
             config = RunConfig(**{k: v for k, v in overrides.items() if v is not None})
+
+        # Explicit CLI option and configuration file take priority.
+        # FOLDX_EXE is the fallback for trusted container/server setups.
+        if not config.foldx_executable:
+            environment_executable = os.environ.get("FOLDX_EXE", "").strip()
+            if environment_executable:
+                config.foldx_executable = environment_executable
+
         Mutation.parse(config.mutation)
         result = run_pipeline(config, strict=strict)
     except ImportError as exc:

@@ -1,0 +1,16 @@
+Bootstrap: docker-archive
+From: hpc/build/pdbmi-audit.tar
+
+%labels
+    Author PDB Mutant Impact Visualizer
+    Version 2.0.0
+    Description Reproducible PDB mutation analysis pipeline
+
+%help
+    PDB Mutant Impact Visualizer 2.0.0
+
+    Run the command-line interface using:
+
+    apptainer exec pdbmi-audit.sif pdbmi --help
+
+    For HPC execution, see hpc/pdbmi.sbatch.

@@ -1,4 +1,7 @@
 
+import gzip
+import xml.etree.ElementTree as ET
+
 import requests
 import pytest
 
@@ -9,6 +12,7 @@ from pdb_mutant_impact_visualizer.conservation import (
     alignment_column_metrics,
     analyze_conservation,
     map_pdb_residue_to_uniprot,
+    _map_pdb_residue_to_uniprot_details,
 )
 from pdb_mutant_impact_visualizer.models import Mutation
 
@@ -58,29 +62,139 @@ class Response:
         return self.payload
 
 
-class MappingSession:
+
+
+class SiftsXMLResponse:
+    """Compressed SIFTS XML response for offline tests."""
+
+    def __init__(self, content=b"", status_code=200):
+        self.content = content
+        self.status_code = status_code
+        self.text = content[:500].decode("utf-8", errors="replace")
+        self.headers = {}
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise requests.HTTPError(
+                f"HTTP {self.status_code}",
+                response=self,
+            )
+
+
+class SiftsXMLSession:
+    def __init__(self, responses):
+        self.responses = responses
+        self.calls = []
+
     def get(self, url, timeout):
-        return Response({
-            "1abc": {
-                "UniProt": {
-                    "P12345": {
-                        "mappings": [
-                            {
-                                "chain_id": "A",
-                                "start": {
-                                    "author_residue_number": 10
-                                },
-                                "end": {
-                                    "author_residue_number": 20
-                                },
-                                "unp_start": 100,
-                                "unp_end": 110,
-                            }
-                        ]
+        self.calls.append(url)
+        return self.responses.get(
+            url,
+            SiftsXMLResponse(status_code=404),
+        )
+
+
+def make_sifts_xml_response(records, entry_date="2026-12-06"):
+    """Create a compressed XML fixture using the PDBe SIFTS structure."""
+    root = ET.Element("entry", {"date": entry_date})
+    entity = ET.SubElement(root, "entity", {"entityId": "1"})
+    segment = ET.SubElement(entity, "segment", {"segId": "1"})
+    listing = ET.SubElement(segment, "listResidue")
+
+    for index, record in enumerate(records, start=1):
+        residue = ET.SubElement(
+            listing,
+            "residue",
+            {
+                "dbSource": "PDBe",
+                "dbCoordSys": "PDBe",
+                "dbResNum": str(index),
+                "dbResName": record.get("pdb_residue", "ALA"),
+            },
+        )
+
+        ET.SubElement(
+            residue,
+            "crossRefDb",
+            {
+                "dbSource": "PDB",
+                "dbCoordSys": "PDBresnum",
+                "dbAccessionId": record.get("pdb_id", "1abc"),
+                "dbResNum": record["author_residue"],
+                "dbResName": record.get("pdb_residue", "ALA"),
+                "dbChainId": record.get("chain", "A"),
+            },
+        )
+
+        for mapping in record.get("uniprot", []):
+            ET.SubElement(
+                residue,
+                "crossRefDb",
+                {
+                    "dbSource": "UniProt",
+                    "dbCoordSys": "UniProt",
+                    "dbAccessionId": mapping["accession"],
+                    "dbResNum": str(mapping["position"]),
+                    "dbResName": mapping.get("residue", "A"),
+                },
+            )
+
+    xml_bytes = ET.tostring(root, encoding="utf-8")
+    return SiftsXMLResponse(gzip.compress(xml_bytes))
+
+
+def make_sifts_session(
+    records,
+    pdb_id="1abc",
+    source="legacy_xml",
+    entry_date="2026-12-06",
+):
+    """Create a session with controlled remediated/legacy availability."""
+    pdb_id = pdb_id.lower()
+    base = "https://ftp.ebi.ac.uk/pub/databases/msd/sifts"
+
+    urls = {
+        "remediated_xml": (
+            f"{base}/xml_remediated/{pdb_id}.xml.gz"
+        ),
+        "legacy_xml": f"{base}/xml/{pdb_id}.xml.gz",
+        "legacy_split_xml": (
+            f"{base}/split_xml/{pdb_id[1:3]}/{pdb_id}.xml.gz"
+        ),
+    }
+
+    if source not in urls:
+        raise ValueError(f"Unsupported test XML source: {source}")
+
+    missing = SiftsXMLResponse(status_code=404)
+    responses = {url: missing for url in urls.values()}
+    responses[urls[source]] = make_sifts_xml_response(
+        records,
+        entry_date=entry_date,
+    )
+
+    return SiftsXMLSession(responses)
+
+
+class MappingSession:
+    def __init__(self):
+        self.delegate = make_sifts_session([
+            {
+                "chain": "A",
+                "author_residue": "15",
+                "pdb_residue": "ALA",
+                "uniprot": [
+                    {
+                        "accession": "P12345",
+                        "position": 105,
+                        "residue": "A",
                     }
-                }
+                ],
             }
-        })
+        ])
+
+    def get(self, url, timeout):
+        return self.delegate.get(url, timeout)
 
 
 def test_sifts_mapping_converts_author_position_to_uniprot_position():
@@ -93,16 +207,14 @@ def test_sifts_mapping_converts_author_position_to_uniprot_position():
 
 
 def test_sifts_ambiguous_or_missing_map_is_rejected():
-    class Empty:
-        def get(self, url, timeout):
-            return Response({"1abc": {"UniProt": {}}})
+    session = make_sifts_session([])
 
-    with pytest.raises(ConservationError, match="unambiguous"):
+    with pytest.raises(ConservationError, match="exactly one UniProt"):
         map_pdb_residue_to_uniprot(
             "1ABC",
             "A",
             15,
-            session=Empty(),
+            session=session,
         )
 
 
@@ -406,3 +518,336 @@ def test_both_job_ids_are_preserved_when_clustal_polling_fails(monkeypatch):
     }
     assert "blast-test-job-002" in str(exc.value)
     assert "clustal-test-job-002" in str(exc.value)
+
+
+def test_sifts_mapping_respects_insertion_code_boundaries():
+    session = make_sifts_session([
+        {
+            "chain": "A",
+            "author_residue": "10A",
+            "uniprot": [
+                {"accession": "P12345", "position": 100, "residue": "A"}
+            ],
+        },
+        {
+            "chain": "A",
+            "author_residue": "15",
+            "uniprot": [
+                {"accession": "P12345", "position": 105, "residue": "A"}
+            ],
+        },
+    ])
+
+    with pytest.raises(ConservationError, match="exactly one UniProt"):
+        map_pdb_residue_to_uniprot(
+            "1ABC", "A", 10, insertion_code="", session=session
+        )
+
+    assert map_pdb_residue_to_uniprot(
+        "1ABC", "A", 10, insertion_code="A", session=session
+    ) == ("P12345", 100)
+
+    assert map_pdb_residue_to_uniprot(
+        "1ABC", "A", 15, insertion_code="", session=session
+    ) == ("P12345", 105)
+
+    with pytest.raises(ConservationError, match="exactly one UniProt"):
+        map_pdb_residue_to_uniprot(
+            "1ABC", "A", 15, insertion_code="A", session=session
+        )
+
+
+def test_sifts_mapping_handles_multiple_accessions_and_gaps():
+    session = make_sifts_session([
+        {
+            "author_residue": "5",
+            "uniprot": [
+                {"accession": "P12345", "position": 105}
+            ],
+        },
+        {
+            "author_residue": "25",
+            "uniprot": [
+                {"accession": "P67890", "position": 206}
+            ],
+        },
+    ])
+
+    assert map_pdb_residue_to_uniprot(
+        "1ABC", "A", 5, session=session
+    ) == ("P12345", 105)
+
+    assert map_pdb_residue_to_uniprot(
+        "1ABC", "A", 25, session=session
+    ) == ("P67890", 206)
+
+    with pytest.raises(ConservationError, match="exactly one UniProt"):
+        map_pdb_residue_to_uniprot(
+            "1ABC", "A", 15, session=session
+        )
+
+
+def test_sifts_mapping_rejects_overlapping_accessions():
+    session = make_sifts_session([
+        {
+            "author_residue": "5",
+            "uniprot": [
+                {"accession": "P12345", "position": 105},
+                {"accession": "P67890", "position": 205},
+            ],
+        },
+    ])
+
+    with pytest.raises(ConservationError, match="exactly one UniProt"):
+        map_pdb_residue_to_uniprot(
+            "1ABC", "A", 5, session=session
+        )
+
+@pytest.mark.parametrize(
+    ("accession", "position"),
+    [
+        ("P12345", None),
+        (None, 50),
+    ],
+)
+def test_analyze_conservation_rejects_partial_uniprot_mapping(
+    accession, position
+):
+    with pytest.raises(ConservationError, match="Supply both"):
+        analyze_conservation(
+            "1ABC",
+            "A",
+            Mutation.parse("A50V"),
+            "test@example.com",
+            uniprot_accession=accession,
+            uniprot_position=position,
+            session=object(),
+        )
+
+
+def test_explicit_uniprot_mapping_skips_sifts_and_verifies_wild_type(
+    monkeypatch,
+):
+    fetched = {}
+
+    def unexpected_sifts(*args, **kwargs):
+        pytest.fail("SIFTS should not run when an explicit mapping is supplied.")
+
+    def fake_fetch(accession, session):
+        fetched["accession"] = accession
+        sequence = "A" * 49 + "G" + "A" * 50
+        return "sp|P12345|QUERY", sequence
+
+    monkeypatch.setattr(
+        "pdb_mutant_impact_visualizer.conservation.map_pdb_residue_to_uniprot",
+        unexpected_sifts,
+    )
+    monkeypatch.setattr(
+        "pdb_mutant_impact_visualizer.conservation.fetch_uniprot_sequence",
+        fake_fetch,
+    )
+
+    with pytest.raises(
+        ConservationError,
+        match="not mutation wild-type A",
+    ):
+        analyze_conservation(
+            "1ABC",
+            "A",
+            Mutation.parse("A50V"),
+            "test@example.com",
+            uniprot_accession=" P12345 ",
+            uniprot_position=50,
+            session=object(),
+        )
+
+    assert fetched["accession"] == "P12345"
+
+def test_sifts_xml_maps_real_style_2aa3_insertion_codes():
+    session = make_sifts_session(
+        [
+            {
+                "pdb_id": "2aa3",
+                "chain": "D",
+                "author_residue": "73A",
+                "pdb_residue": "ALA",
+                "uniprot": [
+                    {"accession": "Q4PRK9", "position": 55, "residue": "A"}
+                ],
+            },
+            {
+                "pdb_id": "2aa3",
+                "chain": "D",
+                "author_residue": "73B",
+                "pdb_residue": "TYR",
+                "uniprot": [
+                    {"accession": "Q4PRK9", "position": 56, "residue": "Y"}
+                ],
+            },
+        ],
+        pdb_id="2aa3",
+        source="legacy_xml",
+    )
+
+    assert map_pdb_residue_to_uniprot(
+        "2AA3", "D", 73, insertion_code="A", session=session
+    ) == ("Q4PRK9", 55)
+
+    assert map_pdb_residue_to_uniprot(
+        "2AA3", "D", 73, insertion_code="B", session=session
+    ) == ("Q4PRK9", 56)
+
+
+def test_sifts_xml_records_exact_mapping_provenance():
+    session = make_sifts_session(
+        [
+            {
+                "pdb_id": "2aa3",
+                "chain": "D",
+                "author_residue": "73A",
+                "pdb_residue": "ALA",
+                "uniprot": [
+                    {"accession": "Q4PRK9", "position": 55, "residue": "A"}
+                ],
+            },
+        ],
+        pdb_id="2aa3",
+        source="legacy_xml",
+        entry_date="2026-12-06",
+    )
+
+    mapping = _map_pdb_residue_to_uniprot_details(
+        "2AA3",
+        "D",
+        73,
+        insertion_code="A",
+        session=session,
+    )
+
+    assert mapping["mapping_method"] == "sifts_residue_level_xml"
+    assert mapping["mapping_source"] == "legacy_xml"
+    assert mapping["sifts_entry_date"] == "2026-12-06"
+    assert mapping["pdb_author_residue"] == "73A"
+    assert mapping["pdb_residue_name"] == "ALA"
+    assert mapping["uniprot_accession"] == "Q4PRK9"
+    assert mapping["uniprot_position"] == 55
+    assert mapping["uniprot_residue"] == "A"
+
+
+def test_sifts_xml_prefers_remediated_source():
+    session = make_sifts_session(
+        [
+            {
+                "author_residue": "15",
+                "uniprot": [
+                    {"accession": "P12345", "position": 105}
+                ],
+            },
+        ],
+        source="remediated_xml",
+    )
+
+    mapping = _map_pdb_residue_to_uniprot_details(
+        "1ABC", "A", 15, session=session
+    )
+
+    assert mapping["mapping_source"] == "remediated_xml"
+    assert len(session.calls) == 1
+    assert "/xml_remediated/1abc.xml.gz" in session.calls[0]
+
+
+def test_sifts_xml_falls_back_to_legacy_source():
+    session = make_sifts_session(
+        [
+            {
+                "author_residue": "15",
+                "uniprot": [
+                    {"accession": "P12345", "position": 105}
+                ],
+            },
+        ],
+        source="legacy_xml",
+    )
+
+    mapping = _map_pdb_residue_to_uniprot_details(
+        "1ABC", "A", 15, session=session
+    )
+
+    assert mapping["mapping_source"] == "legacy_xml"
+    assert len(session.calls) == 2
+    assert "/xml_remediated/1abc.xml.gz" in session.calls[0]
+    assert "/xml/1abc.xml.gz" in session.calls[1]
+
+
+def test_sifts_xml_falls_back_to_split_xml_source():
+    session = make_sifts_session(
+        [
+            {
+                "pdb_id": "2aa3",
+                "chain": "D",
+                "author_residue": "73A",
+                "uniprot": [
+                    {"accession": "Q4PRK9", "position": 55}
+                ],
+            },
+        ],
+        pdb_id="2aa3",
+        source="legacy_split_xml",
+    )
+
+    mapping = _map_pdb_residue_to_uniprot_details(
+        "2AA3", "D", 73, insertion_code="A", session=session
+    )
+
+    assert mapping["mapping_source"] == "legacy_split_xml"
+    assert len(session.calls) == 3
+    assert "/split_xml/aa/2aa3.xml.gz" in session.calls[2]
+
+
+def test_sifts_xml_does_not_interpolate_across_author_number_gaps():
+    session = make_sifts_session([
+        {
+            "author_residue": "18",
+            "uniprot": [
+                {"accession": "P12345", "position": 2}
+            ],
+        },
+        {
+            "author_residue": "19",
+            "uniprot": [
+                {"accession": "P12345", "position": 3}
+            ],
+        },
+        {
+            "author_residue": "21",
+            "uniprot": [
+                {"accession": "P12345", "position": 5}
+            ],
+        },
+    ])
+
+    assert map_pdb_residue_to_uniprot(
+        "1ABC", "A", 21, session=session
+    ) == ("P12345", 5)
+
+    with pytest.raises(ConservationError, match="exactly one UniProt"):
+        map_pdb_residue_to_uniprot(
+            "1ABC", "A", 20, session=session
+        )
+
+
+def test_sifts_xml_rejects_wrong_chain():
+    session = make_sifts_session([
+        {
+            "chain": "B",
+            "author_residue": "15",
+            "uniprot": [
+                {"accession": "P12345", "position": 105}
+            ],
+        },
+    ])
+
+    with pytest.raises(ConservationError, match="exactly one UniProt"):
+        map_pdb_residue_to_uniprot(
+            "1ABC", "A", 15, session=session
+        )

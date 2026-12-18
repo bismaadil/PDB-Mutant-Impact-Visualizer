@@ -191,7 +191,9 @@ def stability(ctx: Ctx) -> dict[str, Any]:
     assert cfg.foldx_executable is not None
     return predict_foldx(
         cfg.foldx_executable, path, cfg.chain, mutation,
-        work_root=Path(cfg.output_root) / "foldx-runs", timeout_s=cfg.poll_timeout_s,
+        work_root=Path(cfg.output_root) / "foldx-runs",
+        timeout_s=cfg.poll_timeout_s,
+        insertion_code=cfg.insertion_code.strip(),
     )
 
 
@@ -289,7 +291,8 @@ def build_graph() -> Graph:
         return lambda ctx: bool(getattr(ctx["config"], field) != "none")
 
     return Graph([
-        Stage("fetch_structure", fetch_structure, kind="input", remote=True,
+        Stage("fetch_structure", fetch_structure, kind="input",
+              remote=lambda ctx: bool(_cfg(ctx).pdb_id),
               label="Fetch coordinates<br/>(RCSB cache or local file)"),
         Stage("parse_structure", parse_structure, deps=("fetch_structure",), label="Parse PDB"),
         Stage("validate_mutation", validate_mutation, deps=("parse_structure",),

@@ -18,13 +18,18 @@ Read this before presenting results. Stating these plainly is a strength in a me
 - **Dataset leakage**: grouping by PDB ID is *not* homology-aware. For publishable numbers use sequence-cluster IDs (≤ 25–30 % identity) in the `group` column.
 
 ## Validation status
+
 | Item | Status |
 |---|---|
-| DAG engine, config, contacts maths, feature extraction, ESM scoring maths, ridge/CV/bootstrap, research workflows, pipeline wiring | Unit-tested offline with synthetic inputs and fakes. |
-| Biopython-based parsing, SASA, neighbors, descriptors | Covered by the v1.x/2.0 tests that need Biopython; run `make test` in your environment. |
-| Real-structure behaviour (1AKI etc.), remote services (DynaMut2, EBI), ESM weights download | **Needs a live run** (`make live`, `scripts/live_check.sh`). Not exercised during development of v2.0.0. |
-| Type checking / lint | Run `make typecheck lint`; CI reports them non-blocking until you have a clean local run. |
-| Scientific accuracy of the ML layer | **Unknown until you train and evaluate on a real dataset** (`docs/RESEARCH_PROTOCOL.md`). |
+| Automated regression suite | 125 passed, 1 deselected in the Docker-based development environment (18 December 2026). |
+| DAG, configuration, contacts, feature extraction, research workflows and FoldX integration | Covered by automated tests; FoldX execution itself was tested with simulated executables, not a licensed production binary. |
+| Biopython parsing, SASA, neighbors and descriptors | Covered by automated fixture-based tests. CLI and Streamlit produced matching measurements for `tiny_test.pdb`; this is a software fixture, not a biological benchmark. |
+| Live SIFTS XML mapping | Three examples passed: 2AA3 chain D residue 73A → Q4PRK9:55; 1CBS chain A residue 116 → P29373:117; 1TUP chain A residue 94 → P04637:94. This does not establish coverage of every PDB entry. |
+| Type checking and lint | Mypy passed on 25 source files; Ruff passed. |
+| Docker and Compose | Docker build, CLI smoke test, base Compose and base plus FoldX override configuration validated. |
+| External backend validation | Live DynaMut2, EMBL-EBI BLAST/Clustal Omega conservation, and ESM-2 inference completed for 6OIM chain A T50A in the local Apptainer research image. Licensed FoldX production execution remains unverified. |
+| HPC / Apptainer | Default and research Apptainer SIF images were built and executed locally under WSL2. Real Slurm cluster submission and GPU execution remain unverified. |
+| Scientific accuracy of the ML layer | Unknown until trained and evaluated on a suitable real dataset (`docs/RESEARCH_PROTOCOL.md`). |
 
 ## Roadmap (not implemented)
 mmCIF input; AlphaFold pLDDT detection; UniProt feature annotations; known-variant lookup (ClinVar/gnomAD); BLAST e-value cutoff + sequence weighting; mutant-structure overlay; resumable remote jobs; Zenodo/PyPI release automation.

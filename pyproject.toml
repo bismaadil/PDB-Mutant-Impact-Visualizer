@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77.0.3", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,7 +8,8 @@ version = "2.0.0"
 description = "Reproducible, DAG-orchestrated structure-based analysis of single amino-acid substitutions, with an ML research layer"
 readme = "README.md"
 requires-python = ">=3.10"
-license = {file = "LICENSE"}
+license = "MIT"
+license-files = ["LICENSE"]
 keywords = ["protein", "mutation", "PDB", "bioinformatics", "protein stability", "reproducibility"]
 classifiers = [
   "Programming Language :: Python :: 3",

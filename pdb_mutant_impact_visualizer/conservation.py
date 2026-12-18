@@ -8,9 +8,11 @@ ConSurf grade or as a validated functional-impact prediction.
 
 from __future__ import annotations
 
+import gzip
 import math
 import re
 import time
+import xml.etree.ElementTree as ET
 from collections import Counter
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -21,7 +23,7 @@ import requests
 from .models import Mutation
 
 EBI_BASE = "https://www.ebi.ac.uk/Tools/services/rest"
-SIFTS_URL = "https://www.ebi.ac.uk/pdbe/api/mappings/uniprot/{pdb_id}"
+SIFTS_XML_BASE = "https://ftp.ebi.ac.uk/pub/databases/msd/sifts"
 UNIPROT_FASTA = "https://rest.uniprot.org/uniprotkb/{accession}.fasta"
 DBFETCH_URL = "https://www.ebi.ac.uk/Tools/dbfetch/dbfetch"
 
@@ -196,6 +198,234 @@ def _get_json(url: str, session: requests.Session) -> dict[str, Any]:
         ) from exc
 
 
+
+def _sifts_xml_sources(pdb_id: str) -> tuple[tuple[str, str], ...]:
+    """Return preferred and fallback SIFTS XML locations."""
+    normalized = pdb_id.strip().lower()
+
+    if len(normalized) < 3:
+        raise ConservationError(
+            f"Invalid PDB identifier for SIFTS lookup: {pdb_id!r}."
+        )
+
+    return (
+        (
+            "remediated_xml",
+            f"{SIFTS_XML_BASE}/xml_remediated/{normalized}.xml.gz",
+        ),
+        (
+            "legacy_xml",
+            f"{SIFTS_XML_BASE}/xml/{normalized}.xml.gz",
+        ),
+        (
+            "legacy_split_xml",
+            f"{SIFTS_XML_BASE}/split_xml/"
+            f"{normalized[1:3]}/{normalized}.xml.gz",
+        ),
+    )
+
+
+def _xml_local_name(tag: str) -> str:
+    """Return an XML element name without its namespace."""
+    return tag.rsplit("}", 1)[-1]
+
+
+def _load_sifts_xml(
+    pdb_id: str,
+    session: requests.Session,
+) -> tuple[ET.Element, str, str, str | None]:
+    """Retrieve and parse residue-level SIFTS XML with explicit fallback."""
+    failures: list[str] = []
+
+    for source, url in _sifts_xml_sources(pdb_id):
+        try:
+            response = _get_with_retry(
+                url,
+                session,
+                timeout=(15, 60),
+                max_attempts=3,
+            )
+
+            xml_bytes = gzip.decompress(response.content)
+            root = ET.fromstring(xml_bytes)
+
+            if _xml_local_name(root.tag) != "entry":
+                raise ConservationError(
+                    f"Unexpected XML root element at {url}."
+                )
+
+            return root, source, url, root.attrib.get("date")
+
+        except (
+            requests.RequestException,
+            OSError,
+            EOFError,
+            ET.ParseError,
+            ValueError,
+            ConservationError,
+        ) as exc:
+            failures.append(
+                f"{source}: {type(exc).__name__}: {str(exc)[:200]}"
+            )
+
+    raise ConservationError(
+        f"Could not retrieve usable residue-level SIFTS XML for "
+        f"{pdb_id}. Attempted remediated and legacy sources: "
+        + "; ".join(failures)
+    )
+
+
+def _map_pdb_residue_to_uniprot_details(
+    pdb_id: str,
+    chain: str,
+    residue_number: int,
+    insertion_code: str = "",
+    session: requests.Session | None = None,
+) -> dict[str, Any]:
+    """Resolve one exact PDB author residue using residue-level SIFTS XML.
+
+    No arithmetic interpolation is performed. The PDB author residue
+    identifier, including its insertion code, must match an individual
+    PDB cross-reference in the XML.
+    """
+    if isinstance(residue_number, bool) or not isinstance(residue_number, int):
+        raise ConservationError("PDB author residue number must be an integer.")
+
+    insertion = (insertion_code or "").strip().upper()
+
+    if len(insertion) > 1:
+        raise ConservationError(
+            "PDB insertion code must contain at most one character."
+        )
+
+    pdb_id_normalized = pdb_id.strip().lower()
+    chain_normalized = str(chain).strip()
+
+    if not chain_normalized:
+        raise ConservationError("PDB chain identifier cannot be empty.")
+
+    author_residue = f"{residue_number}{insertion}"
+    client = session or requests.Session()
+
+    root, source, url, entry_date = _load_sifts_xml(
+        pdb_id_normalized,
+        client,
+    )
+
+    # A candidate is uniquely identified by the exact PDB and UniProt
+    # residue cross-references within the same XML residue record.
+    candidates: dict[
+        tuple[str, int, str, str],
+        dict[str, Any],
+    ] = {}
+
+    for residue in root.iter():
+        if _xml_local_name(residue.tag) != "residue":
+            continue
+
+        cross_references = [
+            child
+            for child in residue
+            if _xml_local_name(child.tag) == "crossRefDb"
+        ]
+
+        pdb_references = [
+            reference
+            for reference in cross_references
+            if reference.attrib.get("dbSource", "").casefold() == "pdb"
+            and reference.attrib.get("dbCoordSys", "").casefold()
+            == "pdbresnum"
+            and reference.attrib.get("dbAccessionId", "").casefold()
+            == pdb_id_normalized
+            and reference.attrib.get("dbChainId") == chain_normalized
+        ]
+
+        if not pdb_references:
+            continue
+
+        for pdb_reference in pdb_references:
+            author_value = str(
+                pdb_reference.attrib.get("dbResNum") or ""
+            ).strip()
+
+            match = re.fullmatch(r"(-?\d+)([A-Za-z]?)", author_value)
+
+            if match is None:
+                continue
+
+            mapped_number = int(match.group(1))
+            mapped_insertion = match.group(2).upper()
+
+            if (
+                mapped_number != residue_number
+                or mapped_insertion != insertion
+            ):
+                continue
+
+            uniprot_references = [
+                reference
+                for reference in cross_references
+                if reference.attrib.get("dbSource", "").casefold()
+                == "uniprot"
+            ]
+
+            for uniprot_reference in uniprot_references:
+                accession = str(
+                    uniprot_reference.attrib.get("dbAccessionId") or ""
+                ).strip()
+                position_text = str(
+                    uniprot_reference.attrib.get("dbResNum") or ""
+                ).strip()
+
+                try:
+                    uniprot_position = int(position_text)
+                except (TypeError, ValueError):
+                    continue
+
+                if not accession or uniprot_position < 1:
+                    continue
+
+                pdb_residue_name = str(
+                    pdb_reference.attrib.get("dbResName") or ""
+                ).strip().upper()
+
+                uniprot_residue = str(
+                    uniprot_reference.attrib.get("dbResName") or ""
+                ).strip().upper()
+
+                key = (
+                    accession,
+                    uniprot_position,
+                    pdb_residue_name,
+                    uniprot_residue,
+                )
+
+                candidates[key] = {
+                    "mapping_method": "sifts_residue_level_xml",
+                    "mapping_source": source,
+                    "mapping_url": url,
+                    "sifts_entry_date": entry_date,
+                    "pdb_chain": chain_normalized,
+                    "pdb_author_residue": author_residue,
+                    "pdb_residue_name": pdb_residue_name or None,
+                    "uniprot_accession": accession,
+                    "uniprot_position": uniprot_position,
+                    "uniprot_residue": uniprot_residue or None,
+                }
+
+    if len(candidates) != 1:
+        raise ConservationError(
+            f"Could not map {pdb_id_normalized.upper()} chain "
+            f"{chain_normalized} residue {author_residue} to exactly "
+            "one UniProt residue through SIFTS. "
+            f"Found {len(candidates)} unambiguous candidates. "
+            "Supply an explicit UniProt accession and position if "
+            "you have a curated mapping."
+        )
+
+    return next(iter(candidates.values()))
+
+
 def map_pdb_residue_to_uniprot(
     pdb_id: str,
     chain: str,
@@ -203,86 +433,22 @@ def map_pdb_residue_to_uniprot(
     insertion_code: str = "",
     session: requests.Session | None = None,
 ) -> tuple[str, int]:
-    """Resolve PDB author numbering through PDBe SIFTS residue mapping."""
-    client = session or requests.Session()
+    """Resolve PDB author numbering through exact SIFTS residue records.
 
-    data = _get_json(
-        SIFTS_URL.format(pdb_id=pdb_id.lower()),
-        client,
+    The public tuple return format is retained for compatibility.
+    """
+    mapping = _map_pdb_residue_to_uniprot_details(
+        pdb_id,
+        chain,
+        residue_number,
+        insertion_code,
+        session=session,
     )
 
-    entry = data.get(pdb_id.lower(), {})
-    matches: list[tuple[str, int]] = []
-
-    for accession, record in entry.get("UniProt", {}).items():
-        for mapping in record.get("mappings", []):
-            if str(mapping.get("chain_id")) != str(chain):
-                continue
-
-            start = mapping.get("start", {})
-            end = mapping.get("end", {})
-
-            try:
-                start_num = int(
-                    start.get(
-                        "author_residue_number",
-                        start.get("residue_number"),
-                    )
-                )
-                end_num = int(
-                    end.get(
-                        "author_residue_number",
-                        end.get("residue_number"),
-                    )
-                )
-                unp_start = int(mapping["unp_start"])
-                unp_end = int(mapping["unp_end"])
-
-            except (TypeError, ValueError, KeyError):
-                continue
-
-            if not (start_num <= residue_number <= end_num):
-                continue
-
-            if insertion_code:
-                if (
-                    str(start.get("author_insertion_code", "")).strip()
-                    == insertion_code
-                ):
-                    if residue_number != start_num:
-                        continue
-
-                elif (
-                    str(end.get("author_insertion_code", "")).strip()
-                    == insertion_code
-                ):
-                    if residue_number != end_num:
-                        continue
-
-                else:
-                    continue
-
-            if end_num - start_num != unp_end - unp_start:
-                continue
-
-            matches.append(
-                (
-                    accession,
-                    unp_start + residue_number - start_num,
-                )
-            )
-
-    matches = list(dict.fromkeys(matches))
-
-    if len(matches) != 1:
-        raise ConservationError(
-            f"Could not map {pdb_id} chain {chain} residue "
-            f"{residue_number}{insertion_code} to one unambiguous "
-            "UniProt position through SIFTS. Supply an explicit "
-            "UniProt accession and position if you have a curated mapping."
-        )
-
-    return matches[0]
+    return (
+        str(mapping["uniprot_accession"]),
+        int(mapping["uniprot_position"]),
+    )
 
 
 def fetch_uniprot_sequence(
@@ -578,6 +744,26 @@ def analyze_conservation(
     poll_interval_s: int = 10,
     session: requests.Session | None = None,
 ) -> dict[str, Any]:
+    if (uniprot_accession is None) != (uniprot_position is None):
+        raise ConservationError(
+            "Supply both a UniProt accession and position, "
+            "or leave both unset for automatic SIFTS mapping."
+        )
+
+    if uniprot_accession is not None:
+        uniprot_accession = uniprot_accession.strip()
+        if not uniprot_accession:
+            raise ConservationError("UniProt accession cannot be empty.")
+
+    if uniprot_position is not None and (
+        isinstance(uniprot_position, bool)
+        or not isinstance(uniprot_position, int)
+        or uniprot_position < 1
+    ):
+        raise ConservationError(
+            "UniProt position must be a positive 1-based integer."
+        )
+
     if not email or "@" not in email:
         raise ConservationError(
             "A contact email is required for programmatic "
@@ -589,16 +775,42 @@ def analyze_conservation(
 
     client = session or requests.Session()
 
-    if uniprot_accession is None or uniprot_position is None:
-        uniprot_accession, uniprot_position = (
-            map_pdb_residue_to_uniprot(
-                pdb_id,
-                chain,
-                mutation.position,
-                insertion_code,
-                session=client,
+    if uniprot_accession is None:
+        if not pdb_id:
+            raise ConservationError(
+                "Automatic SIFTS mapping requires a PDB identifier. "
+                "For an uploaded structure, supply a curated UniProt "
+                "accession and position."
             )
+
+        mapping_details = _map_pdb_residue_to_uniprot_details(
+            pdb_id,
+            chain,
+            mutation.position,
+            insertion_code,
+            session=client,
         )
+        uniprot_accession = str(mapping_details["uniprot_accession"])
+        uniprot_position = int(mapping_details["uniprot_position"])
+
+    else:
+        assert uniprot_position is not None
+        insertion = (insertion_code or "").strip().upper()
+
+        mapping_details = {
+            "mapping_method": "explicit_user_mapping",
+            "mapping_source": "user_supplied",
+            "mapping_url": None,
+            "sifts_entry_date": None,
+            "pdb_chain": chain,
+            "pdb_author_residue": f"{mutation.position}{insertion}",
+            "pdb_residue_name": None,
+            "uniprot_accession": uniprot_accession,
+            "uniprot_position": uniprot_position,
+            "uniprot_residue": None,
+        }
+
+    assert uniprot_position is not None
 
     if uniprot_position < 1:
         raise ConservationError("UniProt positions start at 1.")
@@ -614,14 +826,34 @@ def analyze_conservation(
             f"{uniprot_accession} length {len(sequence)}."
         )
 
-    if sequence[uniprot_position - 1] != mutation.wild_type:
+    fasta_residue = sequence[uniprot_position - 1]
+    sifts_residue = mapping_details.get("uniprot_residue")
+
+    if (
+        isinstance(sifts_residue, str)
+        and len(sifts_residue) == 1
+        and sifts_residue in "ACDEFGHIKLMNPQRSTVWY"
+        and sifts_residue != fasta_residue
+    ):
+        raise ConservationError(
+            f"SIFTS maps {uniprot_accession}:{uniprot_position} "
+            f"to {sifts_residue}, but the UniProt FASTA contains "
+            f"{fasta_residue}. The residue-level mapping is inconsistent."
+        )
+
+    if fasta_residue != mutation.wild_type:
         raise ConservationError(
             f"Curated UniProt mapping points to "
-            f"{sequence[uniprot_position - 1]} at "
+            f"{fasta_residue} at "
             f"{uniprot_accession}:{uniprot_position}, "
             f"not mutation wild-type {mutation.wild_type}. "
             "Check isoform and residue mapping."
         )
+
+    mapping_details["uniprot_fasta_residue"] = fasta_residue
+
+    if mapping_details.get("uniprot_residue") is None:
+        mapping_details["uniprot_residue"] = fasta_residue
 
     submitted_jobs: dict[str, Any] = {}
 
@@ -706,6 +938,7 @@ def analyze_conservation(
         )
 
         metrics.update({
+            "mapping": mapping_details,
             "uniprot_fasta_header": header,
             "blast_job_id": blast_id,
             "clustalo_job_id": clustal_id,

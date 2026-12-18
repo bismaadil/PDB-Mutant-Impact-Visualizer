@@ -1,0 +1,32 @@
+# Optional licensed FoldX integration.
+# Usage:
+# FOLDX_DIR=/absolute/path/to/foldx \
+# docker compose -f compose.yaml -f compose.foldx.yaml up app
+
+services:
+  app:
+    volumes:
+      - type: bind
+        source: "${FOLDX_DIR:?Set FOLDX_DIR to your licensed FoldX directory}"
+        target: /opt/foldx
+        read_only: true
+    environment:
+      FOLDX_EXE: "${FOLDX_CONTAINER_EXE:-/opt/foldx/foldx}"
+
+  cli:
+    volumes:
+      - type: bind
+        source: "${FOLDX_DIR:?Set FOLDX_DIR to your licensed FoldX directory}"
+        target: /opt/foldx
+        read_only: true
+    environment:
+      FOLDX_EXE: "${FOLDX_CONTAINER_EXE:-/opt/foldx/foldx}"
+
+  research:
+    volumes:
+      - type: bind
+        source: "${FOLDX_DIR:?Set FOLDX_DIR to your licensed FoldX directory}"
+        target: /opt/foldx
+        read_only: true
+    environment:
+      FOLDX_EXE: "${FOLDX_CONTAINER_EXE:-/opt/foldx/foldx}"

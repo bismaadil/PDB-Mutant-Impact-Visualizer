@@ -12,7 +12,7 @@ import requests
 
 from .models import Mutation
 
-DYNAMUT2_URL = "https://biosig.unimelb.edu.au/dynamut2/api/prediction_single"
+DYNAMUT2_URL = "https://biosig.lab.uq.edu.au/dynamut2/api/prediction_single"
 
 
 class StabilityError(RuntimeError):
@@ -44,7 +44,7 @@ def predict_dynamut2(
     elapsed = 0
     while elapsed <= timeout_s:
         try:
-            response = client.get(DYNAMUT2_URL, params={"job_id": job_id}, timeout=(15, 60))
+            response = client.get(DYNAMUT2_URL, data={"job_id": job_id}, timeout=(15, 60))
             response.raise_for_status()
             payload = response.json()
         except (requests.RequestException, ValueError) as exc:
@@ -105,7 +105,14 @@ def _parse_foldx_difference(path: str | Path) -> float:
 def predict_foldx(
     executable: str | Path, pdb_path: str | Path, chain: str, mutation: Mutation,
     work_root: str | Path = "data/foldx-runs", timeout_s: int = 600,
+    insertion_code: str = "",
 ) -> dict[str, Any]:
+    if insertion_code.strip():
+        raise StabilityError(
+            "FoldX Individual List cannot represent PDB insertion codes. "
+            "FoldX was not run to avoid mutating the wrong residue."
+        )
+
     exe = Path(executable).expanduser().resolve()
     structure_path = Path(pdb_path).resolve()
     if not exe.is_file():
@@ -120,6 +127,12 @@ def predict_foldx(
     run_dir = Path(tempfile.mkdtemp(prefix="foldx-", dir=root)).resolve()
     pdb_name = "input_structure.pdb"
     shutil.copy2(structure_path, run_dir / pdb_name)
+
+    # FoldX 4 requires rotabase.txt in its working directory.
+    # FoldX 5/5.1 can operate without this file.
+    rotabase = exe.parent / "rotabase.txt"
+    if rotabase.is_file():
+        shutil.copy2(rotabase, run_dir / "rotabase.txt")
 
     def run(args: list[str]) -> None:
         try:
@@ -140,7 +153,27 @@ def predict_foldx(
             raise StabilityError("FoldX RepairPDB completed without creating input_structure_Repair.pdb.")
         _write_mutation_file(run_dir, chain, mutation)
         run(["--command=BuildModel", f"--pdb={repaired.name}", "--mutant-file=individual_list.txt"])
-        ddg = _parse_foldx_difference(run_dir / "Dif_input_structure_Repair.fxout")
+        expected_difference_files = (
+            run_dir / f"Dif_{repaired.stem}_BM.fxout",
+            run_dir / f"Dif_{repaired.stem}.fxout",
+        )
+        difference_file = next(
+            (candidate for candidate in expected_difference_files if candidate.is_file()),
+            None,
+        )
+        if difference_file is None:
+            found = sorted(
+                item.name for item in run_dir.glob("Dif_*.fxout")
+            )
+            expected = ", ".join(
+                item.name for item in expected_difference_files
+            )
+            raise StabilityError(
+                "FoldX BuildModel did not create its expected difference file. "
+                f"Expected one of [{expected}]; found [{', '.join(found)}]."
+            )
+
+        ddg = _parse_foldx_difference(difference_file)
     except StabilityError:
         raise
     except OSError as exc:
@@ -148,7 +181,7 @@ def predict_foldx(
     return {
         "backend": "FoldX",
         "ddg_kcal_per_mol": ddg,
-        "output_file": str(run_dir / "Dif_input_structure_Repair.fxout"),
+        "output_file": str(difference_file),
         "work_directory": str(run_dir),
         "sign_convention": "FoldX: positive ddG = destabilising. DynaMut2 reports the opposite sign (positive = stabilising); do not compare raw values across backends.",
         "note": "Energy difference reported by FoldX BuildModel; inspect the preserved raw output before interpretation.",

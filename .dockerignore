@@ -15,3 +15,10 @@ docs
 tests
 scripts
 .devcontainer
+
+# Licensed FoldX files: never commit or include in Docker build context
+/foldx/
+/FoldX/
+/vendor/foldx/
+/vendor/FoldX/
+**/rotabase.txt

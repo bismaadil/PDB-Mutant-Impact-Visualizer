@@ -1,0 +1,14 @@
+Bootstrap: docker-archive
+From: hpc/build/pdbmi-research.tar
+
+%labels
+    Project PDB Mutant Impact Visualizer
+    ImageType Research
+    Version 2.0.0
+
+%help
+    Research image with the app and ML extras, including PyTorch
+    and Transformers for ESM-2 scoring.
+
+    Run:
+    apptainer exec pdbmi-research.sif pdbmi --help
